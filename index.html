@@ -161,13 +161,59 @@ function renderAuth(){
 /* ---------- Dados ---------- */
 async function loadAll(){
   const since = new Date(); since.setMonth(since.getMonth()-13); since.setDate(1);
-  const [tx, bu] = await Promise.all([
+  const [tx, bu, cn] = await Promise.all([
     sb.from("transactions").select("*").gte("booked_at", since.toISOString()).order("booked_at",{ascending:false}).limit(5000),
-    sb.from("budgets").select("*")
+    sb.from("budgets").select("*"),
+    sb.from("bank_connections").select("*").order("created_at",{ascending:false})
   ]);
   if (tx.error) { toast("Erro ao carregar: "+tx.error.message); return; }
   S.tx = tx.data || [];
   S.budgets = Object.fromEntries((bu.data||[]).map(b=>[b.category, +b.monthly_limit]));
+  S.conns = cn.data || [];
+}
+
+/* ---------- Sparkasse (Enable Banking) ---------- */
+async function bank(action, extra={}){
+  const { data, error } = await sb.functions.invoke("bank", { body: { action, ...extra } });
+  if (error) {
+    let msg = error.message;
+    try { const j = await error.context.json(); msg = j.erro || msg; } catch(_) {}
+    throw new Error(msg);
+  }
+  if (data?.erro) throw new Error(data.erro);
+  return data;
+}
+function ago(iso){
+  if(!iso) return "nunca";
+  const m=Math.round((Date.now()-new Date(iso))/60000);
+  if(m<1) return "agora"; if(m<60) return `há ${m} min`; const h=Math.round(m/60); if(h<24) return `há ${h} h`; return `há ${Math.round(h/24)} dias`;
+}
+async function syncNow(btn){
+  if(btn){ btn.disabled=true; btn.textContent="Atualizando…"; }
+  try{
+    const r=await bank("sync"); const res=r.results||[];
+    const err=res.find(x=>x.erro);
+    if(err) toast("Sparkasse: "+err.erro);
+    else { const n=res.reduce((a,x)=>a+(x.added||0),0); toast(n?`${n} lançamento(s) novo(s)`:"Tudo em dia"); }
+  }catch(e){ toast(e.message); }
+  await loadAll(); render();
+}
+async function finishBankReturn(){
+  const p=new URLSearchParams(location.search);
+  if(!p.has("code") && !p.has("error")) return;
+  history.replaceState(null,"",location.pathname);
+  if(p.has("error")){ toast("Conexão cancelada: "+(p.get("error_description")||p.get("error"))); return; }
+  $("#app").innerHTML=`<div class="empty">Conectando com a Sparkasse e buscando os últimos 90 dias…</div>`;
+  try{
+    const r=await bank("finish",{code:p.get("code"),state:p.get("state")});
+    toast(`Sparkasse conectada! ${r.added} lançamentos trazidos${r.merged?`, ${r.merged} juntados com o Apple Pay`:""}.`);
+  }catch(e){ toast("Não deu: "+e.message); }
+  await loadAll();
+}
+// Contratos que ainda vão ser cobrados neste mês
+function contractsLeftThisMonth(){
+  const now=new Date(), cur=monthKey(now);
+  return detectContracts().filter(c=>c.active && txMonth(c.last)!==cur && monthKey(c.next)===cur);
 }
 
 /* ---------- Resumo ---------- */
@@ -199,6 +245,7 @@ function renderResumo(){
   const barCls = p => p>=1?"bad":p>=.85?"warn":"";
   $("#app").innerHTML = `
     <div class="month"><button id="mPrev">‹</button><strong>${monthLabel(m)}</strong><button id="mNext" ${isCurrent?"disabled style='opacity:.25'":""}>›</button></div>
+    ${bankCard(isCurrent)}
     <div class="card" style="margin-top:8px">
       <div class="muted small">Gasto no mês</div>
       <div class="big">${money(total)}</div>
@@ -231,7 +278,26 @@ function renderResumo(){
   $("#mNext").onclick=()=>{ if(!isCurrent){S.month=shiftMonth(m,1);render();} };
   document.querySelectorAll(".cat[data-cat]").forEach(el=>el.onclick=()=>{S.filterCat=el.dataset.cat;S.tab="gastos";render();});
   $("#seeAll") && ($("#seeAll").onclick=()=>{S.tab="gastos";render();});
+  $("#syncBtn") && ($("#syncBtn").onclick=e=>syncNow(e.target));
+  $("#goConnect") && ($("#goConnect").onclick=()=>{S.tab="ajustes";render();});
   bindTxRows();
+}
+
+function bankCard(isCurrent){
+  const c=(S.conns||[])[0];
+  if(!c) return isCurrent?`<div class="card spread" style="margin-top:8px"><span class="small">🏦 Conecte a Sparkasse pra tudo entrar sozinho</span><button class="ghost small" id="goConnect">Conectar</button></div>`:"";
+  if(!isCurrent) return "";
+  const expSoon=c.valid_until && (new Date(c.valid_until)-Date.now())<10*864e5;
+  const left=contractsLeftThisMonth(); const leftSum=left.reduce((a,x)=>a+x.amount,0);
+  const hasBal=c.balance!==null && c.balance!==undefined;
+  return `<div class="card" style="margin-top:8px">
+    <div class="spread"><span class="muted small">Saldo na Sparkasse</span><button class="plain small" id="syncBtn">↻ Atualizar</button></div>
+    <div class="big" style="font-size:32px">${hasBal?money(+c.balance):"—"}</div>
+    ${hasBal?`<div class="small">Sobra até o fim do mês: <b>${money(+c.balance-leftSum)}</b>${left.length?` <span class="muted">(já descontando ${left.length>1?left.length+" contratos que ainda vão cair":"1 contrato que ainda vai cair"}: ${money(leftSum)})</span>`:""}</div>`:""}
+    <div class="small muted" style="margin-top:6px">Atualizado ${ago(c.last_sync)}</div>
+    ${c.last_error?`<div class="small" style="color:var(--bad);margin-top:6px">⚠︎ Última tentativa falhou: ${esc(c.last_error)}</div>`:""}
+    ${expSoon?`<div class="small" style="color:var(--warn);margin-top:6px">⚠︎ A autorização da Sparkasse vence ${new Date(c.valid_until).toLocaleDateString("pt-BR")}. Renove em Ajustes.</div>`:""}
+  </div>`;
 }
 
 function txRow(t){
@@ -377,6 +443,9 @@ function renderAjustes(){
   $("#app").innerHTML=`
     <h1>Ajustes</h1>
 
+    <h2>Sparkasse automática</h2>
+    <div class="card stack" id="bankBox"><div class="small muted">Carregando…</div></div>
+
     <h2>Apple Pay automático</h2>
     <div class="card stack">
       <p style="margin:0">Cada vez que você pagar aproximando o iPhone, o Atalho manda o gasto pra cá na hora.</p>
@@ -390,7 +459,7 @@ function renderAjustes(){
       </div>
     </div>
 
-    <h2>Importar extrato da Sparkasse</h2>
+    <h2>Importar extrato (só se não conectar a Sparkasse)</h2>
     <div class="card stack">
       <p style="margin:0" class="small">No internet banking da Sparkasse: <b>Umsätze → Exportieren → CSV-CAMT</b>. Depois escolha o arquivo aqui. Pode importar o mesmo período de novo: nada duplica.</p>
       <input type="file" id="csv" accept=".csv,text/csv">
@@ -422,6 +491,73 @@ function renderAjustes(){
   };
   $("#csv").onchange=e=>importCsv(e.target.files[0]);
   $("#out").onclick=()=>sb.auth.signOut();
+  renderBankBox();
+}
+
+async function renderBankBox(forceConnect=false){
+  if(!$("#bankBox")) return;
+  const c=forceConnect?null:(S.conns||[])[0];
+  const {data:ready}=await sb.rpc("eb_config_ready");
+  const box=$("#bankBox"); if(!box) return;
+
+  const keyForm=`
+    <p style="margin:0" class="small"><b>Passo 1:</b> cole aqui o <b>ID do aplicativo</b> e escolha o arquivo <b>.pem</b> que o Enable Banking te deu. Eles vão direto pro cofre do servidor, e ninguém mais vê.</p>
+    <label>ID do aplicativo (Application ID)</label><input id="ebId" placeholder="ex.: 1a2b3c4d-…" autocomplete="off">
+    <label>Chave privada (.pem)</label><input id="ebPem" type="file" accept=".pem,.key,.txt">
+    <button id="ebSave" style="width:100%;margin-top:6px">Salvar chave</button>`;
+
+  if(!ready){
+    box.innerHTML=keyForm + `<p class="small muted" style="margin:0">Passo a passo no guia <b>COMO-USAR</b>, parte 3.</p>`;
+  } else if(!c){
+    box.innerHTML=`<p style="margin:0" class="small">✓ Chave salva. <b>Passo 2:</b> escolha a sua Sparkasse e autorize com o pushTAN.</p>
+      <input id="bankQ" placeholder="Buscar sua Sparkasse (ex.: Berliner, Köln…)">
+      <select id="bankSel" size="6" style="height:auto"><option disabled>Carregando bancos…</option></select>
+      <button id="bankGo" style="width:100%">Conectar Sparkasse</button>
+      <details class="small muted"><summary>Trocar a chave do Enable Banking</summary>${keyForm}</details>`;
+    loadBanks();
+  } else {
+    const accs=(c.accounts||[]).map(a=>`${esc(a.name||"Conta")} ${a.iban?"· ••"+esc(a.iban.slice(-4)):""}`).join("<br>");
+    box.innerHTML=`<div class="spread"><b>✓ ${esc(c.aspsp_name)}</b><span class="pill">conectada</span></div>
+      <div class="small muted">${accs||"—"}</div>
+      <div class="small">Atualiza sozinho 4× por dia · última vez ${ago(c.last_sync)}</div>
+      <div class="small muted">Autorização válida até ${c.valid_until?new Date(c.valid_until).toLocaleDateString("pt-BR"):"—"}</div>
+      ${c.last_error?`<div class="small" style="color:var(--bad)">⚠︎ ${esc(c.last_error)}</div>`:""}
+      <button id="syncBtn2" class="ghost" style="width:100%">↻ Atualizar agora</button>
+      <button id="renew" class="plain" style="width:100%">Renovar autorização</button>
+      <button id="disc" class="danger" style="width:100%">Desconectar</button>`;
+    $("#syncBtn2").onclick=e=>syncNow(e.target);
+    $("#renew").onclick=()=>renderBankBox(true);
+    $("#disc").onclick=async()=>{ if(!confirm("Desconectar a Sparkasse? Os gastos já trazidos continuam no app.")) return;
+      await sb.from("bank_connections").delete().eq("id",c.id); await loadAll(); renderBankBox(); toast("Desconectada"); };
+  }
+
+  const save=$("#ebSave");
+  if(save) save.onclick=async()=>{
+    const id=$("#ebId").value.trim(), f=$("#ebPem").files[0];
+    if(!id||!f) return toast("Preencha o ID e escolha o arquivo .pem");
+    const pem=await f.text();
+    const {error}=await sb.rpc("save_eb_config",{p_app_id:id,p_pem:pem});
+    if(error) return toast(error.message);
+    toast("Chave salva no cofre"); renderBankBox();
+  };
+}
+
+async function loadBanks(){
+  const sel=$("#bankSel"); if(!sel) return;
+  let banks=[];
+  try{ banks=(await bank("banks")).banks||[]; }
+  catch(e){ sel.innerHTML=`<option disabled>Erro: ${esc(e.message)}</option>`; return; }
+  const draw=q=>{ const l=banks.filter(b=>b.name.toLowerCase().includes(q.toLowerCase()));
+    sel.innerHTML=l.map(b=>`<option value="${esc(b.name)}">${esc(b.name)}</option>`).join("")||`<option disabled>Nenhuma encontrada</option>`;
+    if(l.length===1) sel.value=l[0].name; };
+  draw("");
+  $("#bankQ").oninput=e=>draw(e.target.value);
+  $("#bankGo").onclick=async e=>{
+    const name=sel.value; if(!name) return toast("Escolha a sua Sparkasse na lista");
+    e.target.disabled=true; e.target.textContent="Abrindo a Sparkasse…";
+    try{ const r=await bank("start",{aspsp:name}); location.href=r.url; }
+    catch(err){ toast(err.message); e.target.disabled=false; e.target.textContent="Conectar Sparkasse"; }
+  };
 }
 
 /* ---------- Importar CSV ---------- */
@@ -536,7 +672,7 @@ sb.auth.onAuthStateChange((_e, session)=>{
     const u=session?.user||null;
     if(u && u.id===S.user?.id && S.tx.length) return;
     S.user=u;
-    if(u){ await loadAll(); }
+    if(u){ await finishBankReturn(); await loadAll(); }
     render();
   },0);
 });
