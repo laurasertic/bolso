@@ -67,7 +67,14 @@ Endereço do Bolso: **https://laurasertic.github.io/bolso/**
 > **Cartão de crédito da Sparkasse:** não vem por essa conexão (limitação da Sparkasse). Compras com ele pelo **Apple Pay** chegam pelo Atalho; as outras aparecem só quando a fatura cai na conta.
 > **Importar extrato (CSV):** só precisa se você não conectar a Sparkasse. Não misture os dois, senão aparece repetido.
 
-## 4. Dicas
+## 4. Avisos no celular
+1. Abra o Bolso **pelo ícone da Tela de Início** (no Safari comum o iPhone não deixa).
+2. **Ajustes → Avisos no celular → 🔔 Ligar avisos** → **Permitir**.
+3. Chega um aviso de teste. A partir daí, cada gasto novo avisa com o valor, a categoria, quanto falta do limite e o total do mês.
+- Apple Pay: o aviso chega na hora. Sparkasse: chega quando o gasto aparecer na atualização (4× por dia).
+- Pra desligar: no mesmo lugar, ou em Ajustes do iPhone → Notificações → Bolso.
+
+## 5. Dicas
 - **Categoria errada?** Toque no gasto → escolha a categoria certa → deixe marcado *"Sempre colocar nesta categoria…"*. O app corrige todos os parecidos e aprende para os próximos.
 - **Limites:** Ajustes → Limite por categoria. A barra fica laranja perto do limite e vermelha quando passa.
 - **Gasto em dinheiro:** botão **+** no Resumo.

@@ -688,6 +688,9 @@ function renderAjustes(){
       <div class="row"><div style="display:flex">${S.cats.slice(0,4).map((c,i)=>`<div class="badge" style="width:32px;height:32px;font-size:15px;background:${c.color}40;margin-left:${i?-8:0}px;border-radius:11px">${esc(c.emoji)}</div>`).join("")}</div>
       <div><div style="font-weight:600">${S.cats.length} categorias</div><div class="tiny muted">nome, ícone, cor e limite</div></div></div><span class="faint">›</span></button>
 
+    <h2>Avisos no celular</h2>
+    <div class="glass card stack" id="pushBox"><div class="small muted">Carregando…</div></div>
+
     <h2>Sparkasse automática</h2>
     <div class="glass card stack" id="bankBox"><div class="small muted">Carregando…</div></div>
 
@@ -723,6 +726,63 @@ function renderAjustes(){
   $("#csv").onchange=e=>importCsv(e.target.files[0]);
   $("#out").onclick=()=>sb.auth.signOut();
   renderBankBox();
+  renderPushBox();
+}
+
+/* ---------- Avisos (Web Push) ---------- */
+const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);
+const isStandalone=()=>window.matchMedia("(display-mode: standalone)").matches || navigator.standalone===true;
+async function swReg(){ if(!("serviceWorker" in navigator)) return null; return navigator.serviceWorker.register("sw.js"); }
+function b64ToBytes(b){ const p="=".repeat((4-b.length%4)%4); const s=atob((b+p).replace(/-/g,"+").replace(/_/g,"/")); return Uint8Array.from(s,c=>c.charCodeAt(0)); }
+async function notifyFn(action){
+  const {data,error}=await sb.functions.invoke("notify",{body:{action}});
+  if(error){ let m=error.message; try{ m=(await error.context.json()).erro||m; }catch(_){} throw new Error(m); }
+  if(data?.erro) throw new Error(data.erro);
+  return data;
+}
+async function renderPushBox(){
+  const box=$("#pushBox"); if(!box) return;
+  if(isIOS && !isStandalone()){
+    box.innerHTML=`<p class="small" style="margin:0">No iPhone, os avisos só funcionam com o Bolso <b>instalado na Tela de Início</b>.</p>
+      <p class="small muted" style="margin:0">No Safari: <b>Compartilhar</b> → <b>Adicionar à Tela de Início</b>. Depois abra pelo ícone e volte aqui.</p>`;
+    return;
+  }
+  if(!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)){
+    box.innerHTML=`<p class="small muted" style="margin:0">Este navegador não aceita avisos. No iPhone, precisa do iOS 16.4 ou mais novo.</p>`; return;
+  }
+  const reg=await swReg(); const sub=reg && await reg.pushManager.getSubscription();
+  const on = sub && Notification.permission==="granted";
+  if(!$("#pushBox")) return;
+  box.innerHTML = on ? `
+      <div class="spread"><b>🔔 Avisos ligados</b><span class="pill" style="color:var(--good)">ativo</span></div>
+      <p class="small muted" style="margin:0">A cada gasto novo (Apple Pay ou Sparkasse) chega um aviso com o valor, a categoria e quanto falta do limite.</p>
+      <div class="spread"><button id="pushTest" class="btn soft small">Mandar aviso de teste</button><button id="pushOff" class="danger small">Desligar</button></div>`
+    : Notification.permission==="denied" ? `<p class="small" style="margin:0">Os avisos estão bloqueados. No iPhone: <b>Ajustes → Notificações → Bolso</b> → permitir. Depois volte aqui.</p>`
+    : `<p class="small" style="margin:0">Receba um aviso a cada gasto novo, com o valor, a categoria e quanto falta do limite.</p>
+      <button id="pushOn" class="btn block">🔔 Ligar avisos</button>`;
+  const onBtn=$("#pushOn");
+  if(onBtn) onBtn.onclick=async()=>{
+    onBtn.disabled=true; onBtn.textContent="Ligando…";
+    try{
+      const perm=await Notification.requestPermission();
+      if(perm!=="granted"){ toast("Sem permissão pra avisos"); return renderPushBox(); }
+      const {key}=await notifyFn("public");
+      const reg=await swReg(); await navigator.serviceWorker.ready;
+      const s=await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:b64ToBytes(key)});
+      const j=s.toJSON();
+      const {error}=await sb.from("push_subscriptions").upsert({endpoint:j.endpoint,user_id:S.user.id,p256dh:j.keys.p256dh,auth:j.keys.auth});
+      if(error) throw new Error(error.message);
+      await notifyFn("test");
+      toast("Avisos ligados ✓");
+    }catch(e){ toast("Não deu: "+e.message); }
+    renderPushBox();
+  };
+  const t=$("#pushTest"); if(t) t.onclick=async()=>{ try{ const r=await notifyFn("test"); toast(r.sent?"Aviso enviado ✓":"Não chegou: "+(r.errors||[]).join(", ")); }catch(e){ toast(e.message); } };
+  const off=$("#pushOff"); if(off) off.onclick=async()=>{
+    const reg=await swReg(); const s=await reg.pushManager.getSubscription();
+    if(s){ await sb.from("push_subscriptions").delete().eq("endpoint",s.endpoint); await s.unsubscribe(); }
+    toast("Avisos desligados"); renderPushBox();
+  };
 }
 
 async function renderBankBox(forceConnect=false){
